@@ -17,6 +17,31 @@ on:
         default: '0'
         type: choice
         options: ['0', '2']
+      export_format:
+        description: 'Output format'
+        default: txt
+        type: choice
+        options: [txt, md, json]
+      start_page:
+        description: 'First page'
+        default: '1'
+        type: string
+      end_page:
+        description: 'Last page (empty = all)'
+        default: ''
+        type: string
+      max_posts:
+        description: 'Maximum posts (empty = unlimited)'
+        default: ''
+        type: string
+      delay:
+        description: 'Delay between requests, seconds (0.5-30)'
+        default: '1'
+        type: string
+      output_name:
+        description: 'Output file name (optional)'
+        default: ''
+        type: string
 permissions:
   contents: write
 concurrency:
@@ -31,6 +56,12 @@ jobs:
       TOPIC_URL: ${{ inputs.topic_url }}
       REQUEST_ID: ${{ inputs.request_id }}
       PAGE_LIMIT: ${{ inputs.page_limit }}
+      EXPORT_FORMAT: ${{ inputs.export_format || 'txt' }}
+      START_PAGE: ${{ inputs.start_page || '1' }}
+      END_PAGE: ${{ inputs.end_page }}
+      MAX_POSTS: ${{ inputs.max_posts }}
+      REQUEST_DELAY: ${{ inputs.delay || '1' }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -44,7 +75,7 @@ jobs:
         id: export
         continue-on-error: true
         run: python scripts/export_topic.py
-      - name: Store TXT for seven days
+      - name: Store export for seven days
         id: artifact
         if: always()
         uses: actions/upload-artifact@v7
