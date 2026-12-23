@@ -89,15 +89,23 @@ def run():
     module = None
     try:
         topic = topic_id(os.environ['TOPIC_URL'])
-        state['topic_id'] = topic
+        fmt = os.environ.get('EXPORT_FORMAT', 'txt')
+        start = int(os.environ.get('START_PAGE', '1') or '1')
+        end = int(os.environ.get('END_PAGE', '0') or '0')
+        max_posts = int(os.environ.get('MAX_POSTS', '0') or '0')
+        delay = float(os.environ.get('REQUEST_DELAY', '1') or '1')
+        if fmt not in ('txt', 'md', 'json') or start < 1 or end < 0 or (end and end < start) or max_posts < 0 or not 0.5 <= delay <= 30:
+            raise ValueError('Проверьте формат, диапазон страниц, лимит сообщений и задержку (0.5–30 с)')
+        state.update(topic_id=topic, export_format=fmt, start_page=start, delay=delay, max_posts=max_posts, recent_logs=[])
         progress.publish(state)
         spec = importlib.util.spec_from_file_location('upstream', 'upstream/4pda_downloader.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        downloader = module.FourPdadownloader(topic, delay=1)
+        downloader = module.FourPdadownloader(topic, delay=delay)
         limit = int(os.environ.get('PAGE_LIMIT', '0'))
-        for page in range(1, 20001):
-            if page > 1:
+        last_publish = time.monotonic()
+        for page in range(start, 20001):
+            if page > start:
                 time.sleep(downloader.delay)
             html = downloader.fetch_page(st=(page - 1) * 20)
             parsed = downloader.parse_page(html)
@@ -107,25 +115,47 @@ def run():
             if total is None:
                 candidates = [int(x) for x in re.findall(r'(\d+)\s+страниц', soup.get_text(' ', strip=True), re.I)]
                 total = max([downloader.total_pages] + candidates)
-                state['pages_total'] = min(total, limit) if limit else total
+                if start > total:
+                    raise ValueError(f'В теме {total} страниц; начальная страница {start} не существует')
+                target_end = min(total, end) if end else total
+                if limit:
+                    target_end = min(target_end, start + limit - 1)
+                state.update(pages_total=target_end-start+1, topic_pages_total=total, end_page=target_end)
                 state['topic_title'] = downloader.topic_title
             new = [p for p in parsed if p['post_id'] not in seen]
             if not new:
                 raise RuntimeError(f'Страница {page} повторяет предыдущие сообщения')
             for post in new:
+                if max_posts and len(posts) >= max_posts:
+                    break
                 seen.add(post['post_id'])
                 posts.append(post)
             pages.append(page)
-            state.update(pages_done=page, posts=len(posts))
-            if page == 1 or page % 20 == 0 or page == state['pages_total']:
+            reached_limit = bool(max_posts and len(posts) >= max_posts)
+            state.update(pages_done=len(pages), current_page=page, posts=len(posts))
+            state['recent_logs'].append(f'Page {page}/{total}; posts={len(posts)}')
+            state['recent_logs'] = state['recent_logs'][-8:]
+            if page == start or page % 10 == 0 or time.monotonic()-last_publish >= 10 or page == target_end or reached_limit:
                 progress.publish(state)
-            print(f'Page {page}/{state["pages_total"]}; posts={len(posts)}', flush=True)
-            if page >= state['pages_total']:
+                last_publish = time.monotonic()
+            print(state['recent_logs'][-1], flush=True)
+            if reached_limit:
+                state.update(pages_total=len(pages), end_page=page, stop_reason='max_posts')
                 break
-        if pages != list(range(1, state['pages_total'] + 1)):
+            if page >= target_end:
+                break
+        if pages != list(range(start, state['end_page'] + 1)):
             raise RuntimeError('Найдены пропущенные страницы')
-        filename = f'4pda-{topic}.txt'
-        module.save_as_txt(posts, topic, downloader.topic_title, str(Path('result') / filename))
+        name = os.environ.get('OUTPUT_NAME', '').strip()
+        name = module.sanitize_filename(name) if name else f'4pda-{topic}'
+        name = re.sub(r'\.(txt|md|json)$', '', name, flags=re.I).strip('. ') or f'4pda-{topic}'
+        filename = name + '.' + fmt
+        if fmt == 'json':
+            data = {'topic_id': topic, 'title': downloader.topic_title, 'total_posts': len(posts), 'posts': posts}
+            (Path('result') / filename).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        else:
+            writer = module.save_as_txt if fmt == 'txt' else module.save_as_markdown
+            writer(posts, topic, downloader.topic_title, str(Path('result') / filename))
         state.update(phase='uploading', filename=filename, complete=True, missing_pages=[])
     except Exception as exc:
         state.update(phase='failed', complete=False, error=str(exc))
