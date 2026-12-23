@@ -7,6 +7,7 @@
   const $ = id => document.getElementById(id);
   const terminal = phase => ['complete', 'failed', 'cancelled', 'expired'].includes(phase);
   let active = null, state = null, busy = false, timer = null, lastRunCheck = 0;
+  const progressCache = new Map(), anonymousReadAt = new Map();
 
   function jobs() {
     try { return JSON.parse(localStorage.getItem(KEY) || '[]').filter(j => Date.now() - j.created < 7 * 86400000).slice(0, 20); }
@@ -122,11 +123,31 @@
     if (terminal(phase)) clearInterval(timer);
   }
   async function readProgress(id) {
+    const token = $('token').value.trim();
+    if (token || Date.now() - (anonymousReadAt.get(id) || 0) >= 90000) {
+      anonymousReadAt.set(id, Date.now());
+      const headers = {Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'};
+      if (token) headers.Authorization = 'Bearer ' + token;
+      const response = await fetch(API + '/contents/status/' + encodeURIComponent(id) + '.json?ref=progress&t=' + Date.now(), {headers, cache: 'no-store'});
+      if (response.status === 404) return null;
+      if (response.ok) {
+        const file = await response.json();
+        const bytes = Uint8Array.from(atob(file.content.replace(/\s/g, '')), c => c.charCodeAt(0));
+        const data = JSON.parse(new TextDecoder().decode(bytes));
+        if (data.request_id !== id) throw Error('Не совпадает идентификатор выгрузки');
+        progressCache.set(id, data);
+        return data;
+      }
+      if (token && response.status === 401) throw Error('Токен недействителен. Подключите GitHub заново.');
+    }
     const response = await fetch(RAW + encodeURIComponent(id) + '.json?t=' + Math.floor(Date.now() / 5000), {cache: 'no-store', credentials: 'omit'});
     if (response.status === 404) return null;
     if (!response.ok) throw Error('Не удалось обновить прогресс (' + response.status + '). Повторим автоматически.');
     const data = await response.json();
     if (data.request_id !== id) throw Error('Не совпадает идентификатор выгрузки');
+    const cached = progressCache.get(id);
+    if (cached && Date.parse(cached.updated_at) > Date.parse(data.updated_at)) return cached;
+    progressCache.set(id, data);
     return data;
   }
   async function poll() {
@@ -141,7 +162,7 @@
         if (terminal(progress.phase)) return;
         if (Date.now() - Date.parse(progress.updated_at) < 90000) return;
       }
-      if (Date.now() - lastRunCheck < 20000) return;
+      if (Date.now() - lastRunCheck < ($('token').value.trim() ? 20000 : 90000)) return;
       lastRunCheck = Date.now();
       let run;
       if (active.run) run = await api('/actions/runs/' + active.run);
