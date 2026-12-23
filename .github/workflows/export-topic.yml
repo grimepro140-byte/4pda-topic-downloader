@@ -1,0 +1,60 @@
+name: Download 4PDA topic
+run-name: '4PDA ${{ inputs.request_id || github.run_id }}'
+on:
+  workflow_dispatch:
+    inputs:
+      topic_url:
+        description: 'Topic URL or numeric ID'
+        required: true
+        type: string
+      request_id:
+        description: 'Request ID (website fills automatically)'
+        required: false
+        type: string
+      page_limit:
+        description: '0 = all pages; 2 = access test'
+        required: true
+        default: '0'
+        type: choice
+        options: ['0', '2']
+permissions:
+  contents: write
+concurrency:
+  group: 4pda-export
+  cancel-in-progress: false
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TOPIC_URL: ${{ inputs.topic_url }}
+      REQUEST_ID: ${{ inputs.request_id }}
+      PAGE_LIMIT: ${{ inputs.page_limit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Get unchanged author parser
+        run: |
+          git clone https://github.com/Ivankolp/4pda-downloader.git upstream
+          git -C upstream checkout a2941b82426614b141dde5292e1f2af37b2f877c
+          python -m pip install -r upstream/requirements.txt
+      - name: Download pages
+        id: export
+        continue-on-error: true
+        run: python scripts/export_topic.py
+      - name: Store TXT for seven days
+        id: artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: '4pda-${{ github.run_id }}'
+          path: result/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Publish download link
+        if: always()
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: python scripts/export_topic.py --finalize
