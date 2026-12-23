@@ -1,0 +1,101 @@
+name: Test 4PDA - first two pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic_id:
+        description: '4PDA topic ID (two pages only)'
+        required: true
+        default: '1074874'
+        type: string
+  push:
+    paths:
+      - '.github/workflows/test-4pda.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  access-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TOPIC_ID: ${{ inputs.topic_id || '1074874' }}
+    steps:
+      - name: Get unchanged author project
+        shell: bash
+        run: |
+          git clone https://github.com/Ivankolp/4pda-downloader.git upstream
+          git -C upstream checkout a2941b82426614b141dde5292e1f2af37b2f877c
+          python -m pip install -r upstream/requirements.txt
+
+      - name: Test two pages with original downloader and TXT writer
+        shell: bash
+        run: |
+          mkdir -p result
+          python - <<'PY'
+          import importlib.util
+          import json
+          import os
+          import sys
+          import time
+          from pathlib import Path
+
+          topic = os.environ['TOPIC_ID']
+          if not topic.isdigit():
+              raise SystemExit('Topic ID must contain digits only')
+          spec = importlib.util.spec_from_file_location('upstream', 'upstream/4pda_downloader.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          downloader = module.FourPdadownloader(topic, delay=2)
+          report = {'topic_id': topic, 'upstream_commit': 'a2941b82426614b141dde5292e1f2af37b2f877c', 'pages': []}
+          posts = []
+          for page in (1, 2):
+              entry = {'page': page, 'offset': (page - 1) * 20}
+              try:
+                  html = downloader.fetch_page(st=entry['offset'])
+                  parsed = downloader.parse_page(html)
+                  entry['post_count'] = len(parsed)
+                  entry['post_ids'] = [p['post_id'] for p in parsed]
+                  entry['ok'] = bool(parsed) and all(p['content'].strip() for p in parsed)
+                  if not parsed:
+                      entry['error'] = 'No posts found: access challenge or unsupported HTML layout'
+                  posts.extend(parsed)
+              except Exception as exc:
+                  entry['ok'] = False
+                  entry['error'] = str(exc)
+                  response = getattr(exc, 'response', None)
+                  if response is not None:
+                      entry['http_status'] = response.status_code
+              report['pages'].append(entry)
+              print(json.dumps(entry, ensure_ascii=False))
+              if page == 1:
+                  time.sleep(2)
+          report['success'] = all(p['ok'] for p in report['pages'])
+          if report['success']:
+              first, second = [set(p['post_ids']) for p in report['pages']]
+              if not (second - first):
+                  report['success'] = False
+                  report['error'] = 'Second page contains no new posts'
+          Path('result/access-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+          if report['success']:
+              module.save_as_txt(posts, topic, downloader.topic_title, 'result/sample-pages-1-2.txt')
+          lines = ['## 4PDA access test', '', '| Page | Result | Posts |', '|---|---|---|']
+          for p in report['pages']:
+              status = 'OK' if p['ok'] else 'FAILED'
+              lines.append(f"| {p['page']} | {status} | {p.get('post_count', 0)} |")
+          lines += ['', 'Original author code and TXT format. No account cookies supplied.', '',
+                    'See access-report.json in the artifact for details.']
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('\n'.join(lines))
+          sys.exit(0 if report['success'] else 1)
+          PY
+
+      - name: Save diagnostic report and sample
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: 4pda-two-page-test
+          path: result/
+          if-no-files-found: warn
+          retention-days: 7
